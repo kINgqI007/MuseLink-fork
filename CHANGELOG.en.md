@@ -6,6 +6,10 @@ This changelog tracks feature updates, security hardening, and bug fixes for Mus
 
 ## [Unreleased]
 
+### Security
+- **Fix search results exposing file names outside a subdirectory-scoped token's authorized range**: When a token is authorized for only a subfolder of an authorized directory, search hits now follow the same scope rule as read and list operations, and files outside the authorized range — including their names — no longer appear in search results.
+  - Added `AgentPrincipal::allows_path` in `core/agent_tokens.rs`, matching the subdirectory check in `resolve_agent_file_for` exactly (including the `/` boundary, so same-prefix sibling folders are never admitted), and switched the per-hit search filter in `core/access_runtime.rs` to use it across the built-in index, Windows Everything, and macOS Spotlight backends. Search behavior is unchanged for full-scope and whole-root tokens; new API-level and unit regression tests cover the subdirectory-scoped case.
+
 ## [v0.5.6] - 2026-12-07
 
 ### Fixed & Improved

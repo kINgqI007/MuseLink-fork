@@ -5248,6 +5248,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subdir_scoped_token_search_only_returns_hits_under_its_subdir() {
+        use super::super::access::{AccessPolicy, GrantScope, ScopeMode};
+        use super::super::agent_tokens::{AgentTokenDraft, AgentTokenScopes};
+        use crate::profile::{ProfileKind, RuntimeProfile};
+
+        let e = setup(false, default_opts());
+        let home = std::env::temp_dir().join(format!("muse-subdir-tok-{}", token::generate()));
+        let profile = RuntimeProfile {
+            kind: ProfileKind::Development,
+            home: home.clone(),
+            onboarding_qa: false,
+        };
+        profile.initialize_development().unwrap();
+        let work = home.join("files");
+        std::fs::create_dir_all(work.join("sub")).unwrap();
+        std::fs::create_dir_all(work.join("sibling")).unwrap();
+        std::fs::write(work.join("sub").join("shared.txt"), "sub-content").unwrap();
+        std::fs::write(work.join("sibling").join("shared.txt"), "sibling-content").unwrap();
+        std::fs::write(
+            work.join("sibling").join("sibling-only.txt"),
+            "sibling-only",
+        )
+        .unwrap();
+
+        let (access, error) = AccessRuntime::open(&profile);
+        assert!(error.is_none());
+        e.state.attach_access(access.clone());
+        let policy = AccessPolicy {
+            mode: ScopeMode::Folders,
+            roots: [("work".into(), work.clone())].into(),
+            search: GrantScope::Folders,
+            read: GrantScope::Folders,
+            write: GrantScope::Folders,
+            ..Default::default()
+        };
+        access.validate(&policy).unwrap();
+        access.save(policy, false).unwrap();
+
+        // Token C: read+search only, restricted to the "sub" subdir of "work"
+        let tok_c = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "readonly-work-sub".into(),
+                    scopes: AgentTokenScopes {
+                        search: true,
+                        read: true,
+                        write: false,
+                        exec: false,
+                    },
+                    roots: Some(["work/sub".into()].into()),
+                },
+                false,
+                |s| e.state.audit().protect_secret(s),
+            )
+            .unwrap();
+        // Token D: full access across all roots
+        let tok_d = access
+            .create_agent_token(
+                AgentTokenDraft {
+                    note: "full-all".into(),
+                    scopes: AgentTokenScopes::default(),
+                    roots: None,
+                },
+                false,
+                |s| e.state.audit().protect_secret(s),
+            )
+            .unwrap();
+
+        // The subdir-scoped token only sees the copy under its own subdir;
+        // the sibling copy's name must not leak into its results.
+        let (code, search_c, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/search",
+            Some(&tok_c.secret),
+            r#"{"name":"shared.txt"}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        let hits_c = search_c["hits"].as_array().unwrap();
+        assert_eq!(hits_c.len(), 1);
+        assert_eq!(hits_c[0]["root"], "work");
+        assert_eq!(hits_c[0]["path"], "sub/shared.txt");
+
+        // The full-scope token still sees both copies.
+        let (code, search_d, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/search",
+            Some(&tok_d.secret),
+            r#"{"name":"shared.txt"}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(search_d["hits"].as_array().unwrap().len(), 2);
+
+        // A file that only exists in the sibling dir is invisible to token C
+        // but remains searchable for the full-scope token.
+        let (code, search_c2, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/search",
+            Some(&tok_c.secret),
+            r#"{"name":"sibling-only.txt"}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(search_c2["hits"].as_array().unwrap().len(), 0);
+        let (code, search_d2, _) = call(
+            &e.app,
+            "POST",
+            "/agent/v1/search",
+            Some(&tok_d.secret),
+            r#"{"name":"sibling-only.txt"}"#,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(search_d2["hits"].as_array().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[tokio::test]
     async fn agent_health_probe_audit_logs_state_changes_and_failures_without_repeating_steady_200s()
      {
         use super::super::access::{AccessPolicy, GrantScope, ScopeMode};

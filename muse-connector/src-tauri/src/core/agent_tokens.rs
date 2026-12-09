@@ -137,6 +137,27 @@ impl AgentPrincipal {
                 .any(|entry| split_root_scope(entry).0 == alias)
     }
 
+    pub(crate) fn allows_path(&self, alias: &str, relative: &str) -> bool {
+        let Some(allowed) = self.roots.as_ref() else {
+            return true;
+        };
+        let norm_rel = relative.replace('\\', "/");
+        let norm_trimmed = norm_rel.trim_matches('/');
+        allowed.iter().any(|entry| {
+            let (root_alias, sub) = split_root_scope(entry);
+            root_alias == alias
+                && match sub {
+                    None => true,
+                    Some(prefix) => {
+                        norm_trimmed == prefix
+                            || norm_trimmed
+                                .strip_prefix(prefix)
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    }
+                }
+        })
+    }
+
     pub(crate) fn scope_entries(&self) -> Option<&BTreeSet<String>> {
         self.roots.as_ref()
     }
@@ -730,5 +751,35 @@ mod tests {
         assert_eq!(decode_hex_digest(&"g".repeat(64)), None);
         let (digest, hex) = hash_secret("mfa_first-secret");
         assert_eq!(decode_hex_digest(&hex), Some(digest));
+    }
+
+    #[test]
+    fn allows_path_scopes_results_to_the_token_subdir() {
+        // No roots restriction: every path is allowed.
+        let full = AgentPrincipal::from_record(&record_for("tok_full", "mfa_full-secret"));
+        assert!(full.allows_path("work", "anywhere/a.txt"));
+        assert!(full.allows_path("other", "a.txt"));
+
+        // Whole-root entry: every path under that root, nothing outside it.
+        let mut root_record = record_for("tok_root", "mfa_root-secret");
+        root_record.roots = Some(["work".into()].into());
+        let root_only = AgentPrincipal::from_record(&root_record);
+        assert!(root_only.allows_path("work", "anywhere/a.txt"));
+        assert!(root_only.allows_path("work", "a.txt"));
+        assert!(!root_only.allows_path("other", "a.txt"));
+
+        // Subdir entry: only the subdir itself and paths below it, with a
+        // hard '/' boundary so a sibling like "sub2" never slips through.
+        let mut sub_record = record_for("tok_sub", "mfa_sub-secret");
+        sub_record.roots = Some(["work/sub".into()].into());
+        let sub = AgentPrincipal::from_record(&sub_record);
+        assert!(sub.allows_path("work", "sub"));
+        assert!(sub.allows_path("work", "sub/a.txt"));
+        assert!(sub.allows_path("work", "sub/deep/a.txt"));
+        assert!(sub.allows_path("work", "sub\\a.txt"));
+        assert!(!sub.allows_path("work", "sibling/a.txt"));
+        assert!(!sub.allows_path("work", "sub2/a.txt"));
+        assert!(!sub.allows_path("work", "a.txt"));
+        assert!(!sub.allows_path("other", "sub/a.txt"));
     }
 }

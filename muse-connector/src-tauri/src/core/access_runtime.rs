@@ -2032,7 +2032,9 @@ impl AccessRuntime {
             let index = self.scoped_index(&roots, index_scope_key);
             let allows = |alias: &str, relative: &str| {
                 !cancel.load(Ordering::Acquire)
-                    && principal.as_ref().is_none_or(|p| p.allows_root(alias))
+                    && principal
+                        .as_ref()
+                        .is_none_or(|p| p.allows_path(alias, relative))
                     && policy
                         .resolve(
                             Operation::Search,
