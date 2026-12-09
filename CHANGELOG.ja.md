@@ -10,6 +10,45 @@
 - **サブディレクトリ限定トークンの検索結果に認可範囲外のファイル名が表示される問題を修正**：トークンが認可ディレクトリ配下のサブフォルダーのみに制限されている場合、検索ヒットが読み取り・一覧と同じ範囲判定に従うようになり、認可範囲外のファイルはファイル名を含め検索結果に表示されなくなりました。
   - `core/agent_tokens.rs` に `AgentPrincipal::allows_path` を追加し、`resolve_agent_file_for` のサブパス判定と厳密に同じ基準（`/` 境界を含み、同名プレフィックスの兄弟フォルダーを誤って許可しません）に統一しました。`core/access_runtime.rs` の検索ヒットごとのフィルターをこの判定へ切り替え、内蔵インデックス・Windows Everything・macOS Spotlight の各検索バックエンドへ一律に適用しています。全範囲トークンおよびフォルダー全体を認可されたトークンの検索動作は不変で、サブディレクトリ限定ケースをカバーする API レベルと単体レベルの回帰テストを追加しました。
 
+## [v0.6.1] - 2026-12-09
+
+### 新機能
+- **Windows で SMB／UNC ネットワーク共有フォルダーの認可に対応（MVP）**（[#46](https://github.com/Aenvo/MuseLink/issues/46)・[#48](https://github.com/Aenvo/MuseLink/pull/48)）：Windows のフォルダーモードで UNC パスの直接入力または割り当て済みネットワークドライブの選択（正規 UNC パスへ自動変換）に対応し、ファイルの読み取り・書き込み・一覧表示・オンデマンド検索が可能になりました。共有がオフラインでもアプリ起動やローカルドライブを妨げず、ネットワークフォルダーに対するコマンド実行と Everything 常時監視は明示的に無効化しています。
+  - `core/access.rs`・`core/path_guard.rs`・`core/access_runtime.rs`・`core/api.rs` で UNC 判定・割り当てドライブ正規化（`is_network_path` / `normalize_network_root`）と起動時・他フォルダー編集時のルート単位オフライン耐性を実装し、オフライン共有への実行時アクセスには HTTP `503`（`network folder is currently offline or unreachable`）を返却します。
+  - `core/handle/windows.rs` で企業 SMB の共有ルート直下権限が制限されている場合の安全なオープンフォールバックと大文字小文字を区別しない UNC 実パス照合を追加し、SMB の `DirectoryId=(0,0)` 衝突を避けるため正規パスで重複判定。`core/exec_runtime.rs` でネットワークルート上の `exec` を 403 拒否し、`core/everything.rs`・`core/search.rs` でネットワークルートをバックグラウンドプリウォーム・Everything 監視・永続 `FindFirstChangeNotificationW` ハンドルから除外しつつ、ローカル専用検索では Everything 高速化を維持しました。
+  - `lib.rs` に `resolve_network_folder` コマンド、`file-access-panel.tsx` の Windows フォルダーモードに「ネットワークパスを追加」入力欄とネットワークフォルダーバッジを追加し、4 言語 UI 文言と `README*.md` の権限境界説明を更新しました。
+
+### 不具合修正・改善
+- **ファイル権限の変更を即時自動保存**（[#48](https://github.com/Aenvo/MuseLink/pull/48)）：初回セットアップ完了後は、「ファイル権限」画面でローカル／ネットワークフォルダーの追加・削除、指定フォルダーへの切替、ディスク範囲の更新を行うと即座に保存されて通知が表示され、右上の「アクセス権限を保存」ボタンを押し忘れる心配がなくなりました。ローカルディスク全体への切替時は確認ダイアログを挟んでから即時反映します。
+  - `src/components/file-access-panel.tsx` と `src/pages/roots.tsx` で、設定済みの通常画面から右上の手動保存ボタンを廃止（初回ガイド時のみ「確認して続行」を維持）。フォルダー追加・削除時は即座に `save_file_access` を実行し、失敗時は UI を自動ロールバック。一覧が空になる操作では案内と「保存済みの設定に戻す」ボタンを表示し、ディスク複数選択ドロップダウンは閉じたタイミングで 1 回だけ保存してインデックス再起動を抑えます。
+- **Tailscale Funnel の認可リンク即時抽出とタイムアウト診断を強化し、セットアップ手順 2/4 に ACL・接続方式切替リンクを追加**（[#47](https://github.com/Aenvo/MuseLink/issues/47)）：`tailscale funnel` の出力をストリーミング監視し、ワンタイム認可 URL が表示された時点で 90 秒タイムアウトを待たずに即座にワンクリックで開けるよう改善しました。無出力タイムアウト時は Funnel ACL とローカルプロキシ／VPN の直接通信設定を案内し、ガイド手順 2/4 から直接接続方式を切り替えられます。
+  - `src-tauri/src/tunnel.rs` の CLI 実行を非同期ストリーミング読み取り（`run_cli_with_options` + `drain_cli_pipe`）へ変更し、Funnel 設定時の `https://login.tailscale.com/f/...` 認可リンクを即時検出して早期返却。タイムアウト時はサニタイズ済み末尾出力を保持し、無出力時は Access controls とプロキシ直結設定の案内を付与しました。
+  - `src-tauri/src/lib.rs` に `open_tool_setup("tailscale_acls")` と厳格な許可リスト検証付き `open_tailscale_auth_url` を追加し、`setup-guide.tsx`・`connection.tsx` および 4 言語の `README*.md` にワンクリック認可／ACL ボタン、手順 2/4 からの接続方式切替導線、`tailscale-ipn` プロセスの直接通信案内を反映しました。
+- **サンドボックスでマルチプロセスツールが拒否された際の診断ヒントと接続手順の境界説明を追加**：サンドボックスの隔離強度を緩めることなく、外部ドライバーや子プロセス起動でアクセス拒否終了した場合に `"unsandboxed": true` での再実行を促す `sandbox_hint` を返し、4 言語の接続手順と README よくある質問にも明記しました。
+  - `core/exec_runtime.rs` の `ExecJobView` に任意フィールド `sandbox_hint` を追加し、サンドボックス実行が非 0 終了かつアクセス拒否＋子プロセス／ドライバー起動の特徴（Playwright の `WinError 5` / `EACCES` 等）を同時に満たす場合のみ 4 言語ヒントを付与（通常の単一プロセスコマンドには影響なし）。
+  - `src/lib/agent-setup.ts` と 4 言語の `README*.md` よくある質問で、Playwright・Puppeteer・Electron 等のマルチプロセスツールはサンドボックス内で再試行せず `"unsandboxed": true` で承認後に実行する旨を追記しました。
+- **初回接続フローを改善：疎通自己チェックの強制ブロック解除、トークン接続状態と名前同期状態の分離、新規トークン画面での接続手順ボタン常時表示、ガイド完了時の自動非表示、Tailscale 同期異常の検知を追加**：ローカル自己チェックの接続／タイムアウト失敗は非ブロッキングの参考案内に緩和し、実際の Muse 通信を受信すると自動的に「到達確認済み」を優先表示します。トークンは初回認証リクエスト直後に「接続済み・名前未同期」へ切り替わり、新規トークン画面でも「接続手順をコピー」を常に表示（条件未達時は理由を明示）。初回設定完了後は右下のガイドボタンを自動で隠し「接続」画面のボタン表記を「ガイドを閉じる」へ統一しました。さらに Tailscale の `Health` 警告を解析してコーディネーションサーバー同期異常を検知し、本機のプロキシ／VPN 見直しを案内します。
+  - `src-tauri/src/lib.rs` と `service.rs` で `.ts.net` 宛ローカル検証に `.no_proxy()` を適用し、通信／タイムアウト未確認（`agent_probe_inconclusive`）と確定的な HTTP／プロトコル異常を分離。実 Muse トークンによる初回認証時に `agent_peer_verified_at` を記録（内部ヘルスプローブは除外）して即座に `bridge-snapshot` を配信し、`setup-guide.tsx`・`connection-presentation.ts`・`overview.tsx`・`App.tsx` でゲート解除と実通信優先表示を反映しました。
+  - `src/components/agent-connection.tsx` でトークンの接続状態と Muse 名同期を分離し、新規／ローテーションダイアログの「接続手順をコピー」を条件付き非表示から常時表示（未接続・デバイス名未保存時は無効表示＋理由案内）へ変更しました。
+  - `src-tauri/src/tunnel.rs`・`service.rs`・`src/pages/connection.tsx` で `tailscale status --json` の `Health` 配列を解析して同期異常（`OutOfSync` / `tailscale_out_of_sync`）を検知・ログ出力・UI 案内し、4 言語の `README*.md` よくある質問に本機側プロキシ／VPN の切り分け項目を追加しました。
+- **Tailscale Serve のプロキシ経路トラブルシューティング案内と `exec` パラメーター説明を拡充**：4 言語の接続手順と README よくある質問に Tailscale Serve 向けのプロキシ経路確認順を追加し（サンドボックス／プロキシ経路誤りによる無応答切断を端末オフラインと誤認しないように改善）、`exec` の `timeout_sec` と `direct` モードのプログラム名制約を明記しました。
+  - `src/lib/agent-setup.ts` の 4 言語 `tailnetOnly` 案内に環境非依存の確認順（`.ts.net` 向け Tailnet プロキシ経路 → 同一 Tailnet・MagicDNS／HTTPS Certificates → 一時的な Funnel 切替）を追加し、`POST /agent/v1/exec` の説明へ任意の `timeout_sec`（既定 60 秒・最大 300 秒）と `direct` モードの `program` がパス区切り（`/`、`\`、`:`）不可である旨を追記しました。
+  - 4 言語の `README*.md` よくある質問に、Tailscale Serve で本機は正常表示なのに Muse から無応答切断される場合の切り分け項目を追加しました。
+
+## [v0.6.0] - 2026-12-08
+
+### 新機能
+- **Linux・macOS の書き込み制限付きサンドボックス実行とクロスデバイス リモート承認に対応**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Windows に加え Linux・macOS でも、制御されたコマンド実行（Linux は `direct`/`sh`/`bash`、macOS は `direct`/`zsh`/`bash`/`sh`）、ローカル承認ダイアログ、4 時間プロジェクトセッション、段階別自動承認、および `/approval` クロスデバイス リモート承認コンソールを完全サポートしました。
+  - `core/sandbox` を共通抽象と 3 プラットフォーム別バックエンド（`windows.rs` / `unix_process.rs` / `linux.rs` / `macos.rs`）へ分割。Linux は `bubblewrap`（読み取り専用ルート FS・作業ディレクトリとジョブ専用一時ディレクトリのみ書き込み可・`--unshare-pid --die-with-parent`・`.git/hooks` 読み取り専用固定・機密ディレクトリの `--tmpfs` 遮蔽）を優先し、利用不可時はカーネル標準の Landlock LSM（Kernel ≥ 5.13）へ自動フォールバック。macOS は内蔵 `/usr/bin/sandbox-exec`（Seatbelt）の軽量プローブ後に書き込み制限プロファイルを動的生成し、作業ディレクトリとジョブ専用一時ディレクトリ以外の書き込みを既定拒否、`.git/hooks` 書き込み禁止および `.git` リネーム／削除回避の阻止、`LaunchAgents`/`LaunchDaemons` 保護、`~/.muse-bridge`・`~/.ssh`・`~/Library/Keychains` 等の読み書き遮蔽、ならびに `TMPDIR` 中間祖先ディレクトリへの `file-read-metadata` のみ許可を実装。いずれのプラットフォームでもサンドボックス利用不可時はフェイルクローズで拒否します。
+  - `unix_process.rs` に独立プロセスグループ単位の子プロセスツリー回収（`setsid`/`setpgid` + `killpg` `SIGTERM → SIGKILL` + `RLIMIT_CORE=0`）および Finder / Dock 起動の macOS アプリ向け `PATH` 補完（`/opt/homebrew/bin`・`/usr/local/bin`・`~/.cargo/bin` 等）を追加。`exec_policy.rs` に `sh`/`bash`/`zsh` および Unix・macOS の権限昇格／システム管理（`launchctl`・`security`・`spctl`・`sandbox-exec`・`osascript` 等）・ダウンロード即実行・難読化・強制削除・機密パス（`Library/Keychains`・`LaunchAgents`・`.git/hooks`）ルールを拡張し、`lib.rs` に macOS 承認・接続切替ダイアログの一時的スペース横断表示、非フォーカス時（フルスクリーンアプリ上を含む）のシステム通知バナーとクリック復帰、自動非表示後のフォーカス返還および Dock クリック復元を追加。UI・リモート承認コンソール・4 言語の接続手順およびドキュメントも同期しました。
+
+### 不具合修正・改善
+- **Windows 書き込み制限付きサンドボックスの `.git/hooks`・`.git` 保護を強化し、リモート承認の非 0 終了表示と Windows コマンド出力の文字化けを修正**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：Windows サンドボックスでも Linux・macOS と同様に `.git/hooks`・`.git/config` への書き込み・削除および `.git` リネーム回避を遮断し、リモート承認コンソールで非 0 終了コードが緑色の「成功」表示になる不具合と非 UTF-8 の Windows 出力文字化けを解消しました。
+  - `core/sandbox/windows.rs` で `<cwd>/.git/hooks`（継承および既存子項目）と `<cwd>/.git/config` にワークスペース固有合成 SID 向けの `DENY_ACCESS` 書き込み保護を適用（ACL 高速パス経由時も無条件検証）し、子プロセス実行中は `.git`・`.git/config`・`.git/hooks` および既存 hook ファイルへ非継承・`FILE_SHARE_DELETE` なしの読み取りガードハンドルを保持して削除／リネーム回避を阻止（終了時に自動解放され通常ホストプロセスへ影響なし）。
+  - `core/remote_approval_assets/app.js` に 4 言語の非 0 終了ステータス（`異常終了` / `Exited` / `异常退出` / `비정상 종료`）と警告スタイルを追加し、`core/exec_runtime.rs` に UTF-8 優先＋Windows OEM/ANSI コードページ（`MultiByteToWideChar`）フォールバックの `decode_process_output` を導入しました。
+- **macOS で画面を下へスクロールしたり入力欄へフォーカスした後に、上部のヘッダーとナビゲーションバーが押し出されて戻らなくなる不具合を修正**（[#45](https://github.com/Aenvo/MuseLink/pull/45)）：ルート文書とスクロールコンテナの `overflow`・`overscroll-behavior` を固定し、長いページでも上部バーが常に表示されるようにしました。
+  - `src/index.css`・`src/App.tsx`・`src/components/ui/scroll-area.tsx` で `html`/`body`/`#root`・`<main>`・`<Tabs>`・`ScrollArea` に `overflow: hidden` と `overscroll-behavior` を適用し、WKWebView のオーバースクロール連鎖や `scrollIntoView` による外側文書のスクロールを防止しました。
+
 ## [v0.5.6] - 2026-12-07
 
 ### 不具合修正・改善

@@ -76,7 +76,7 @@ export default function Roots({
     <div className="page-stack">
       <Card>
         <CardContent className="flex flex-col gap-5">
-          <FileAccessPanel bridge={bridge} snapshot={snapshot} guided={guided} onSaved={onAccessSaved} />
+          <FileAccessPanel bridge={bridge} snapshot={snapshot} guided={guided} onSaved={onAccessSaved} confirm={confirm} />
         </CardContent>
       </Card>
 
@@ -102,7 +102,7 @@ export default function Roots({
                     </Badge>
                   </div>
                   <p className="text-caption text-muted-foreground">
-                    {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 PowerShell/cmd。命令默认运行在 Windows 写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
+                    {t("开启后，Muse 可在已授权的非敏感项目文件夹内调用常见开发工具（如 git、cargo、pnpm、python）以及受控 Shell。命令默认运行在写受限沙箱中；首次使用 Shell、安装依赖或请求跳出沙箱时将弹出审批窗确认。")}
                   </p>
                   {!snapshot.agent_enabled ? (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -127,7 +127,7 @@ export default function Roots({
                     if (next) {
                       confirm({
                         title: t("开启 Muse 本机命令执行？"),
-                        description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 PowerShell/cmd（默认限制于 Windows 写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
+                        description: t("开启后，持有当前 Muse 专用令牌的请求可在授权项目文件夹内运行开发工具与受控 Shell（默认限制于系统写受限沙箱）。高风险与敏感目录操作仍需本机弹窗确认。开启后请重新复制接入说明发给 Muse。"),
                         action: t("开启命令执行"),
                         execute: async () =>
                           (
@@ -255,7 +255,7 @@ export default function Roots({
 
                     {!hasActiveTimedGrants && !execAvailable ? (
                       <div className="rounded-md border border-status-warning/40 bg-transparent px-3 py-2 text-caption text-status-warning">
-                        {t("当前「文件权限」里还没有同时允许「读取」和「写入」的文件夹，命令执行暂不可用。请先在上方勾选写入并保存。")}
+                        {t("当前「文件权限」里还没有同时允许「读取」和「写入」的文件夹，命令执行暂不可用。请先在上方启用搜索、读取和写入权限。")}
                       </div>
                     ) : !hasActiveTimedGrants && !hasExecTokens ? (
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-warning/40 bg-transparent px-3 py-2.5">
